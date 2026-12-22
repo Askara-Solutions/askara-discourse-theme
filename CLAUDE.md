@@ -33,10 +33,10 @@ The full translation record + rationale lives in `askara-community` `configurati
 
 Same discipline as `askara-community`:
 
-- **Main branch:** protected — a GitHub ruleset ("Protect main") requires a PR; the `askara-workflow` plugin's `branch-protection.sh` also hard-blocks direct edits on `main`.
+- **Main branch:** protected — a GitHub ruleset ("Protect main") requires a PR; the git hooks in `.githooks/` refuse a commit, merge commit or push on `main` once the clone has run `git config core.hooksPath .githooks`; and the `askara-workflow` plugin's `branch-protection.sh` hard-blocks agent edits there. The git hooks come from askara-workflow (`.githooks/VERSION` names the release): change them there and copy them in, never here.
 - **Feature work:** must happen inside an isolated git worktree — `.claude/hooks/enforce-worktree-isolation.sh` hard-blocks edits to a feature branch checked out directly in the primary checkout.
 - **Branch format:** `<type>/bdev-<id>-<description>` — warning only.
-- **Commit format:** `<type>(<scope>)?: description (BDEV-NNN)` — **enforced**: the plugin's `commit-validation.sh` is wired into `hooks.json` in the current plugin (v1.23.0) and can block a non-conforming message.
+- **Commit format:** `<type>(<scope>)?: description (BDEV-NNN)` — **enforced** by the `commit-msg` git hook in `.githooks/`.
 - **PR title:** same format — **not enforced today**: `pr-validation.sh` exists but is not wired into `hooks.json`.
 - **Valid types:** feat, fix, docs, persona, ci, refactor, test, chore, style, perf, revert (mirrored in `.claude/askara-workflow.local.md` `commit_types` — keep both in sync).
 - **Linear auto-close:** PR body must include `Closes BDEV-NNN`.

@@ -1,0 +1,12 @@
+#!/bin/sh
+# Refuse a merge commit on a protected branch (ASK-1402), then run .githooks/pre-merge-commit.local if the repo has one.
+# A sync into a cycle branch goes through a pull request; a story branch is not protected and takes sync merges.
+# A merge that stops on a conflict is concluded by `git commit`, which pre-commit judges the same way.
+HOOK_DIR=$(dirname "$0")
+. "$HOOK_DIR/_rules.sh"
+
+BRANCH=$(git symbolic-ref --short -q HEAD)
+if [ -n "$BRANCH" ] && is_protected "$(rules_config)" "$BRANCH"; then
+  refuse "$BRANCH is a protected branch: it takes merges by pull request only. A story or feature branch takes sync merges."
+fi
+run_local "$HOOK_DIR" pre-merge-commit "$@"

@@ -1,0 +1,12 @@
+#!/bin/sh
+# Refuse a commit on a protected branch (ASK-1402), then run .githooks/pre-commit.local if the repo has one.
+# Source: askara-workflow githooks/; this repo's .githooks/ is a copy stamped by VERSION. `--no-verify` skips it, so the
+# GitHub rulesets stay the backstop.
+HOOK_DIR=$(dirname "$0")
+. "$HOOK_DIR/_rules.sh"
+
+BRANCH=$(git symbolic-ref --short -q HEAD)
+if [ -n "$BRANCH" ] && is_protected "$(rules_config)" "$BRANCH"; then
+  refuse "$BRANCH is a protected branch: commit on a story or feature branch and merge it by pull request (start one with /start-task)."
+fi
+run_local "$HOOK_DIR" pre-commit "$@"

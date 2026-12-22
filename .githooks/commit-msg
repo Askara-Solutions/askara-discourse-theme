@@ -1,0 +1,208 @@
+#!/bin/sh
+# The commit message rules (ASK-1402), ported from the Claude hooks commit-validation.sh and merge_titles.py, then
+# .githooks/commit-msg.local if the repo has one. Only the subject is judged: the first line that is not blank and not
+# a `#` comment. Known gap (ASK-1408): with -m or -F git keeps a first line that starts with `#` (only the editor
+# strips comment lines), so that line becomes the subject while the hook judged the next one. The hook cannot tell
+# which cleanup git will apply, so it is left as it is.
+#
+#   <type>(<scope>)?: <description> (PREFIX-NNN)   every commit; types and prefix from the config
+#   Merge ... (during a merge) / Revert "..." /     git's own messages pass
+#   Reapply "..."
+#   fixup! / squash! / amend! <subject>             judged as <subject> alone: a wrapped Revert "..." or Reapply "..."
+#                                                   passes with no issue key, and a wrapped sync: title is held to the
+#                                                   sync rules, as each is when written bare (ASK-1414, decided)
+# On `branching_model: cycle` (ODEV-295) also:
+#   sync: <from> into <this branch>                 concludes a sync from the level above; no issue suffix
+#   a merge (MERGE_HEAD is set) with a message of its own must carry that sync title; git's default `Merge ...`
+#   message passes on every branch, as merge_titles.py never judged a merge with no -m (ASK-1407, decided)
+#   story:, ship:, release:, carry forward:         pull-request titles GitHub writes: a commit cannot carry them
+HOOK_DIR=$(dirname "$0")
+. "$HOOK_DIR/_rules.sh"
+
+CONFIG=$(rules_config)
+resolve_commit_rules "$CONFIG"
+warn_config "$CONFIG" prefix
+resolve_branching_model "$CONFIG"
+SUBJECT=$(awk '/^#/ { next } /[^[:space:]]/ { sub(/[[:space:]]+$/, ""); print; exit }' "$1")
+# git's autosquash subjects wrap the subject of the commit they target (`git commit --fixup`, `--squash`,
+# `--fixup=amend:`), and nest when that commit is one too. Judge what they wrap: it must pass on its own, so a commit
+# that keeps its prefix after a push still carries a valid subject and its issue key (ASK-1414, ASK-1413).
+WRITTEN=$SUBJECT
+while :; do
+  case "$SUBJECT" in
+    "fixup! "*|"squash! "*|"amend! "*) SUBJECT=${SUBJECT#* } ;;
+    *) break ;;
+  esac
+done
+HEAD_BRANCH=$(git symbolic-ref --short -q HEAD)
+# Not GIT_DIR: git may export that to the hook, and reassigning it would change it for every git call below.
+REPO_GIT_DIR=$(git rev-parse --git-dir)
+IS_MERGE=""
+[ -f "$REPO_GIT_DIR/MERGE_HEAD" ] && IS_MERGE=1
+
+# git's own messages: a merge's `Merge ...` (only while a merge is in progress), a revert's `Revert "..."` and the
+# revert of a revert, `Reapply "..."`.
+case "$SUBJECT" in
+  "Merge "*) [ -n "$IS_MERGE" ] && run_local "$HOOK_DIR" commit-msg "$1" ;;
+  'Revert "'*|'Reapply "'*) run_local "$HOOK_DIR" commit-msg "$1" ;;
+esac
+
+# --- The branching model's levels (merge_titles.py `level`) ---------------------------------------------------------
+
+in_types() {
+  printf '%s\n' "$COMMIT_TYPES_RAW" | tr '|' '\n' | grep -qx "$1"
+}
+
+# level <branch> prints main, staging, story, cycle, hotfix, fix or feature; nothing for a name the model does not use.
+# A cycle or hotfix branch is numeric, cycle/<n> and hotfix/<n>, as merge_titles.py `level` reads it. The protected
+# globs (cycle/*, hotfix/*) also cover a name like cycle/abc, so pre-commit refuses a commit there while this gives it
+# no level: protected, but outside the model (ASK-1414, decided).
+level() {
+  case "$1" in
+    main|staging) echo "$1"; return ;;
+    story/?*) echo story; return ;;
+    cycle/*[!0-9]*|hotfix/*[!0-9]*|cycle/|hotfix/) ;;
+    cycle/*) echo cycle; return ;;
+    hotfix/*) echo hotfix; return ;;
+  esac
+  case "$1" in
+    */?*)
+      _prefix=${1%%/*}
+      in_types "$_prefix" || return 0
+      if [ "$_prefix" = fix ]; then echo fix; else echo feature; fi ;;
+  esac
+}
+
+# source_level <ref>: the level of the branch a sync merges, which may be its remote-tracking copy (origin/cycle/11).
+source_level() {
+  _found=$(level "$1")
+  if [ -z "$_found" ]; then
+    _remote=${1#refs/}
+    _remote=${_remote#remotes/}
+    case "$_remote" in */*) _found=$(level "${_remote#*/}") ;; esac
+  fi
+  echo "$_found"
+}
+
+# The level a branch syncs from, as merge_titles.py's _TARGETS, and how a refusal names it.
+sync_sources() {
+  case "$1" in
+    feature) echo "story" ;;
+    fix) echo "story hotfix" ;;
+    story) echo "cycle" ;;
+    cycle) echo "staging" ;;
+  esac
+}
+sync_sources_text() {
+  case "$1" in
+    feature) echo "its story branch, story/<story key>-<slug>" ;;
+    fix) echo "its story branch (story/<story key>-<slug>) or the cycle's hotfix branch (hotfix/<n>)" ;;
+    story) echo "its cycle, cycle/<n>" ;;
+    cycle) echo "staging" ;;
+  esac
+}
+from_hint() {
+  case "$1" in
+    feature) echo "story/<story key>-<slug>" ;;
+    fix) echo "<story branch or hotfix/<n>>" ;;
+    story) echo "cycle/<n>" ;;
+    cycle) echo "staging" ;;
+  esac
+}
+branch_name() {
+  case "$1" in
+    feature) echo "a feature branch" ;; fix) echo "a fix branch" ;; story) echo "a story branch" ;;
+    cycle) echo "a cycle branch" ;; hotfix) echo "a hotfix branch" ;; staging) echo "the staging branch" ;;
+    main) echo "the production branch" ;;
+  esac
+}
+
+# check_sync <from> <into>: refuse a sync title that does not fit the branch it lands on.
+check_sync() {
+  if [ "$2" != "$HEAD_BRANCH" ]; then
+    refuse "A sync title names the branch it lands on. You are on $HEAD_BRANCH, so it reads \`sync: <from> into $HEAD_BRANCH\`."
+  fi
+  _lvl=$(level "$HEAD_BRANCH")
+  _wanted=$(sync_sources "$_lvl")
+  [ -n "$_wanted" ] || refuse "Nothing syncs into $HEAD_BRANCH: it takes pull requests only, and nothing merges down from main."
+  _from=$(source_level "$1")
+  case " $_wanted " in
+    *" $_from "*) ;;
+    *) refuse "$HEAD_BRANCH is $(branch_name "$_lvl"), so it syncs from $(sync_sources_text "$_lvl"), not $1." ;;
+  esac
+}
+
+# --- The fixed titles (merge_titles.py `_FORMS`), on the model only ------------------------------------------------
+
+if [ "$BRANCHING_MODEL" = cycle ]; then
+  S='[^[:space:]]+'
+  KIND=""
+  case "$SUBJECT" in
+    "story:"*) KIND=story; FORM="story: <story branch> into cycle/<n>"; RE="^story: ($S) into ($S)\$" ;;
+    "ship:"*) KIND=ship; FORM="ship: cycle/<n> into staging"; RE="^ship: ($S) into staging\$" ;;
+    "release:"*) KIND=release; FORM="release: p-v<major>.<cycle>.<patch>"; RE='^release: p-v[0-9]+\.[0-9]+\.[0-9]+$' ;;
+    "carry forward:"*) KIND="carry forward"; FORM="carry forward: hotfix/<n> into staging"; RE="^carry forward: ($S) into staging\$" ;;
+    "sync:"*) KIND=sync; FORM="sync: <from> into <to>"; RE="^sync: ($S) into ($S)\$" ;;
+  esac
+  if [ -n "$KIND" ]; then
+    printf '%s\n' "$SUBJECT" | grep -qE "$RE" || refuse "\`$SUBJECT\` starts like a $KIND title but does not match its form: $FORM."
+    # The branches the form names, as merge_titles.py's _shape_ok reads them: the word after the kind, and the last.
+    FIRST=${SUBJECT#*: }
+    FIRST=${FIRST%% *}
+    LAST=${SUBJECT##* }
+    case "$KIND" in
+      story) [ "$(level "$FIRST")" = story ] && [ "$(level "$LAST")" = cycle ] ;;
+      ship) [ "$(level "$FIRST")" = cycle ] ;;
+      "carry forward") [ "$(level "$FIRST")" = hotfix ] ;;
+      *) true ;;
+    esac || refuse "\`$SUBJECT\` starts like a $KIND title but does not match its form: $FORM."
+  fi
+  LVL=$(level "$HEAD_BRANCH")
+
+  # A merge on a branch the model does not name (dependabot/...) is not judged, as merge_titles.py returns `ok`.
+  [ -n "$IS_MERGE" ] && [ -z "$LVL" ] && run_local "$HOOK_DIR" commit-msg "$1"
+  if [ -n "$IS_MERGE" ]; then
+    # A merge on the model is a sync, so a message of its own is the sync title that fits this branch.
+    if [ "$KIND" = sync ]; then
+      check_sync "$FIRST" "$LAST"
+      run_local "$HOOK_DIR" commit-msg "$1"
+    fi
+    [ -n "$(sync_sources "$LVL")" ] || refuse "Nothing merges into $HEAD_BRANCH locally: it takes pull requests only."
+    refuse "A merge on $HEAD_BRANCH is a sync, and its message is the sync title: \`sync: $(from_hint "$LVL") into $HEAD_BRANCH\`."
+  fi
+
+  case "$KIND" in
+    "") ;;
+    sync)
+      # With no branch known (a detached HEAD) there is nothing to judge it against: the conventional check decides.
+      if [ -n "$HEAD_BRANCH" ]; then
+        check_sync "$FIRST" "$LAST"
+        run_local "$HOOK_DIR" commit-msg "$1"
+      fi ;;
+    story) refuse "A story title is the merge of a story's pull request into its cycle, which GitHub makes; a commit cannot carry it. Give the commit a conventional subject." ;;
+    ship) refuse "A ship title is the merge of a cycle's pull request into staging, which GitHub makes; a commit cannot carry it. Give the commit a conventional subject." ;;
+    release) refuse "A release title is the merge of a release pull request into main, which GitHub makes; a commit cannot carry it. Give the commit a conventional subject." ;;
+    "carry forward") refuse "A carry forward title is the merge of a hotfix branch's pull request into staging, which GitHub makes; a commit cannot carry it. Give the commit a conventional subject." ;;
+  esac
+elif [ -n "$IS_MERGE" ]; then
+  # Off the model a merge's own message is not judged, as before (the Claude hook judged only `git commit`).
+  run_local "$HOOK_DIR" commit-msg "$1"
+fi
+
+# --- The conventional form ------------------------------------------------------------------------------------------
+
+PATTERN="^(${COMMIT_TYPES_RAW})(\\([^)]+\\))?: .+ \\(${ISSUE_PREFIX}-[0-9]+\\)\$"
+if ! printf '%s\n' "$SUBJECT" | grep -qE "$PATTERN"; then
+  PREFIX=$ISSUE_PREFIX
+  [ "$PREFIX" = "[A-Z]+" ] && PREFIX=PREFIX
+  SYNC_LINE=""
+  [ "$BRANCHING_MODEL" = cycle ] && SYNC_LINE="  sync: <from> into <this branch>   (concludes a sync merge; no issue suffix)"
+  refuse "invalid commit message." \
+    "Expected:" \
+    "  <type>(<scope>)?: <description> (${PREFIX}-NNN)" \
+    ${SYNC_LINE:+"$SYNC_LINE"} \
+    "Valid types: $(printf '%s' "$COMMIT_TYPES_RAW" | sed 's/|/, /g')" \
+    "Your message:" \
+    "  $WRITTEN"
+fi
+run_local "$HOOK_DIR" commit-msg "$1"

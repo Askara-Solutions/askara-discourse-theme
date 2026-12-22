@@ -6,6 +6,12 @@ entries — if an entry turns out wrong, add a new one correcting it, don't rewr
 
 Trigger: [CLAUDE.md § Rules](../CLAUDE.md).
 
+## [2026-12-22] chore | Git hooks enforce the branch and commit rules (BDEV-575)
+
+`.githooks/` carries askara-workflow's git hooks (4.2.0), switched on per clone with
+`git config core.hooksPath .githooks`. § Rules now names them as what enforces the `main` and commit-format rules:
+the plugin stopped judging Bash commands in 5.0.0.
+
 ## [2026-10-20] docs | Drop the "ignore any Devin Review check" note now the Devin GitHub app is suspended (BDEV-500)
 
 The `devin-ai-integration` GitHub app (installation 93266240) was suspended for the org on 2026-10-20, so its

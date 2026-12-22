@@ -60,6 +60,7 @@ active theme under "Included components."
 ## Development
 
 ```bash
+git config core.hooksPath .githooks   # once per clone: turns on the branch and commit checks
 gem install discourse_theme
 discourse_theme watch .   # live-syncs to a dev/test Discourse on save
 ```
