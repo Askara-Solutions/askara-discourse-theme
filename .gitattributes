@@ -1,0 +1,2 @@
+# The git hooks must check out with LF endings on every platform: CRLF breaks the shebang and git cannot run them.
+.githooks/* text eol=lf

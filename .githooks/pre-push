@@ -1,0 +1,44 @@
+#!/bin/sh
+# Refuse a push that updates or deletes a protected branch (ASK-1402), then run .githooks/pre-push.local if the repo has
+# one. A push that creates a protected branch passes: that is how a new cycle or hotfix branch is cut from main
+# (`git push origin main:refs/heads/cycle/<n>`). The story-branch creation push (`origin/cycle/<n>:refs/heads/story/...`)
+# passes, because its remote ref is a story branch. Tags pass. git gives one line per ref on stdin, with an all-zero
+# remote sha for a branch the remote does not have yet and an all-zero local sha for a deletion:
+#   <local ref> <local sha> <remote ref> <remote sha>
+# `git push --mirror` deletes every remote branch the local repo lacks, and git leaves those deletions off stdin, so no
+# branch check can see them (ASK-1406). The hook refuses a push that writes refs/remotes/* on the remote: that is what
+# `--mirror` does from a clone with remote-tracking refs, and no other push the workflow uses does it. This is a
+# heuristic, not a block on `--mirror`: from a bare clone, or any repo with no refs/remotes/*, a mirror push writes only
+# refs/heads/* lines and is not caught. The GitHub rulesets are the backstop there, as for `--no-verify`.
+HOOK_DIR=$(dirname "$0")
+. "$HOOK_DIR/_rules.sh"
+
+CONFIG=$(rules_config)
+warn_config "$CONFIG"
+UPDATES=$(cat)
+REFUSED=""
+MIRROR=""
+while read -r _local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in
+    refs/heads/*) ;;
+    refs/remotes/*) MIRROR=1; continue ;;
+    *) continue ;;
+  esac
+  # Creating: the remote has no such branch (its sha is all zeros) and this is not a deletion (the local sha is not).
+  case "$remote_sha" in *[!0]*) ;; *) case "$local_sha" in *[!0]*) continue ;; esac ;; esac
+  is_protected "$CONFIG" "${remote_ref#refs/heads/}" && REFUSED="$REFUSED $remote_ref"
+done <<EOF
+$UPDATES
+EOF
+if [ -n "$MIRROR" ]; then
+  refuse "a push that writes refs/remotes/* on the remote is refused: that is what \`git push --mirror\` does, and it" \
+    "deletes every remote branch this clone lacks, protected ones included, without git showing this hook the deletions." \
+    "Push the branches you mean by name instead."
+fi
+if [ -n "$REFUSED" ]; then
+  refuse "a push to a protected branch is refused:$REFUSED" \
+    "Push a story or feature branch and open a pull request into it instead."
+fi
+
+[ -e "$HOOK_DIR/pre-push.local" ] || exit 0
+printf '%s\n' "$UPDATES" | run_local "$HOOK_DIR" pre-push "$@"
